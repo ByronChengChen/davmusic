@@ -692,10 +692,22 @@ public class LocalCacheManager {
                 progress.accept("复制并校验 "+(++done)+" / "+sources.size());
             }
             if(cancelled.getAsBoolean())throw new IOException("已取消，原目录保留");
+            String rootKey=snapshots?"snapshot_root":"download_root";
+            String mapKey=snapshots?"snapshot_pointers":KEY_DOWNLOAD_MAP;
+            String previousRoot=preferences.getString(rootKey,null),previousMap=preferences.getString(mapKey,null);
             journal.put("committed",true);
             SharedPreferences.Editor editor=preferences.edit().putString(snapshots?"snapshot_root":"download_root",root)
                     .putString(snapshots?"snapshot_pointers":KEY_DOWNLOAD_MAP,new JSONObject(next).toString()).putString(MIGRATION,journal.toString());
-            if(!editor.commit())throw new IOException("配置提交失败，原目录保留");
+            if(!editor.commit()) {
+                // SharedPreferences updates memory even when disk commit fails. Restore its view
+                // before recovery so an unsuccessful decision can never delete source bytes.
+                journal.put("committed",false);
+                SharedPreferences.Editor rollback=preferences.edit().putString(MIGRATION,journal.toString());
+                if(previousRoot==null)rollback.remove(rootKey);else rollback.putString(rootKey,previousRoot);
+                if(previousMap==null)rollback.remove(mapKey);else rollback.putString(mapKey,previousMap);
+                rollback.commit();
+                throw new IOException("配置提交失败，原目录保留");
+            }
             if(!snapshots){downloadMap=new HashMap<>(next);downloadsChanged();}else snapshotsChanged();
             recoverStorageMigration();
             return migrationWarning==null?"迁移完成，全部文件已校验":"迁移完成。"+migrationWarning;

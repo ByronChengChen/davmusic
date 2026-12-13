@@ -57,7 +57,7 @@ final class StorageIO {
         }
         try {
             Uri uri=DocumentsContract.createDocument(context.getContentResolver(),Uri.parse(root),"application/octet-stream",name);
-            if(uri==null) throw new IOException("无法创建文件"); return uri.toString();
+            if(uri==null) throw new IOException("无法创建文件"); return DocumentsContract.buildDocumentUriUsingTree(Uri.parse(root),DocumentsContract.getDocumentId(uri)).toString();
         } catch(RuntimeException e) { throw new IOException("无法写入所选目录",e); }
     }
     String dedicated(Uri tree,boolean snapshots) throws IOException {
@@ -65,7 +65,7 @@ final class StorageIO {
         try {
             Uri dir=DocumentsContract.createDocument(context.getContentResolver(),Uri.parse(treeDocument(tree)),
                     DocumentsContract.Document.MIME_TYPE_DIR,"DavMusic-"+(snapshots?"snapshots-":"music-")+UUID.randomUUID());
-            if(dir==null) throw new IOException("无法创建应用专用目录"); return dir.toString();
+            if(dir==null) throw new IOException("无法创建应用专用目录"); return DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getDocumentId(dir)).toString();
         } catch(RuntimeException e) { throw new IOException("目录只读或授权失效",e); }
     }
     InputStream read(String path) throws IOException {

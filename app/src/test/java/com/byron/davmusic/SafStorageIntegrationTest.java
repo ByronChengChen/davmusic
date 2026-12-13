@@ -58,6 +58,22 @@ public class SafStorageIntegrationTest {
         provider.denied=true;
         try{migrate(false,tree);fail();}catch(IOException expected){}assertEquals(root,cache.storageDescription(false));assertTrue(source.exists());
     }
+    @Test public void playerResolvesMigratedCurrentAndNextFromMapNotStaleMetadata() throws Exception {
+        WebDAVFile a=new WebDAVFile(),b=new WebDAVFile();
+        a.setServerId("s");a.setRelativePath("a.mp3");a.setDisplayName("a.mp3");
+        b.setServerId("s");b.setRelativePath("b.mp3");b.setDisplayName("b.mp3");
+        for(WebDAVFile f:Arrays.asList(a,b)) {File local=cache.getDownloadDestination(f.getCacheKey());Files.write(local.toPath(),new byte[]{1});cache.markFileDownloaded(f.getCacheKey(),local);f.setLocalPath(local.getPath());}
+        migrate(false,tree);
+        MusicPlayer player=MusicPlayer.getInstance(context);
+        java.lang.reflect.Method resolve=MusicPlayer.class.getDeclaredMethod("resolvePlayUrl",WebDAVFile.class);resolve.setAccessible(true);
+        assertEquals(cache.getLocalUri(a.getCacheKey()).toString(),resolve.invoke(player,a));
+        assertEquals(cache.getLocalUri(b.getCacheKey()).toString(),resolve.invoke(player,b));
+        player.setPlaylist(Arrays.asList(a,b),0);
+        java.lang.reflect.Field pending=MusicPlayer.class.getDeclaredField("pendingReleaseCacheKey");pending.setAccessible(true);pending.set(player,b.getCacheKey());
+        assertTrue(player.localDeletionProtectedKeys().contains(b.getCacheKey()));pending.set(player,null);
+        provider.denied=true;assertNull(resolve.invoke(player,a));assertTrue(cache.hasDownloadMapping(a.getCacheKey()));provider.denied=false;
+        player.stop();
+    }
     @Test public void interruptionAfterFirstCopyRollsBackAndKeepsMap() throws Exception {
         File source=cache.getDownloadDestination("s:a.mp3");Files.write(source.toPath(),new byte[]{1,2,3});cache.markFileDownloaded("s:a.mp3",source);
         String original=cache.getLocalLocation("s:a.mp3");java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean();
