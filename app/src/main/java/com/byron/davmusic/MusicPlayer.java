@@ -166,6 +166,10 @@ public class MusicPlayer {
      */
     private android.media.MediaPlayer pendingReleasePlayer;
     private String pendingReleaseCacheKey;
+    private boolean currentSourceOwned;
+    boolean storageMigrationBlocked() {
+        return currentSourceOwned || preloadedPlayer!=null || pendingReleasePlayer!=null || !preparingCacheKeys.isEmpty();
+    }
     private String preloadedCacheKey;
     private final java.util.Map<Integer,String> preparingCacheKeys = new java.util.HashMap<>();
 
@@ -653,6 +657,7 @@ public class MusicPlayer {
             }
             
             rlog.i(TAG, "准备 prepareAsync: mp=" + mp.hashCode());
+            currentSourceOwned=true;
             mp.prepareAsync();
             rlog.i(TAG, "已调用 prepareAsync: mp=" + mp.hashCode()
                     + " | " + displayName);
@@ -1170,6 +1175,7 @@ public class MusicPlayer {
     }
 
     public void stop() {
+        currentSourceOwned=false;
         clearRepeatRange();
         if (mediaPlayer != null) {
             // 标记主动中断：期间产生的 onError 属于预期行为，不上报

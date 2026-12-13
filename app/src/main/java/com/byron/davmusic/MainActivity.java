@@ -2411,8 +2411,9 @@ public class MainActivity extends AppCompatActivity implements
     });
     private void showStorageSettings() {
         new AlertDialog.Builder(this).setTitle("设置 / 存储目录")
-            .setItems(new String[]{"WebDAV 服务器管理","快照目录","下载目录"},(d,which)->{
+            .setItems(new String[]{"WebDAV 服务器管理","快照目录","下载目录","停止播放（迁移前释放文件）"},(d,which)->{
                 if(which==0)serverManageLauncher.launch(new Intent(this,ServerManageActivity.class));
+                else if(which==3)musicPlayer.stop();
                 else showStorageChoice(which==1);
             }).setNegativeButton("关闭",null).show();
     }
@@ -2432,7 +2433,7 @@ public class MainActivity extends AppCompatActivity implements
             .setNegativeButton("取消",null).show();
     }
     private void startStorageMigration(boolean snapshots,Uri tree) {
-        if(!snapshots&&(directoryDeletionBlocked()||!musicPlayer.localDeletionProtectedKeys().isEmpty())) {
+        if(!snapshots&&(directoryDeletionBlocked()||musicPlayer.storageMigrationBlocked())) {
             toast("请完成下载并停止播放（包括暂停及预加载）后再迁移下载目录",Toast.LENGTH_LONG);return;
         }
         if(!cacheManager.beginStorageMigration()){toast("存储迁移中",Toast.LENGTH_LONG);return;}

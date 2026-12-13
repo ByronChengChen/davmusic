@@ -56,7 +56,8 @@ public class SearchActivityUpdatesTest {
     }
     @Test public void downloadCompletionAndRemovalOnlyUpdateChangedRow() throws Exception {
         LocalCacheManager cache = LocalCacheManager.getInstance(activity);
-        File local = File.createTempFile("search-download", ".mp3", activity.getCacheDir());
+        File local = cache.getDownloadDestination(b.getCacheKey());
+        java.nio.file.Files.write(local.toPath(),new byte[]{1});
         cache.markFileDownloaded(b.getCacheKey(), local);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(Collections.singletonList(1), changed); assertEquals(0, blanket);

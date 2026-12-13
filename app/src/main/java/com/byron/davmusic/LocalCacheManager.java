@@ -78,7 +78,10 @@ public class LocalCacheManager {
         String path=downloadMap.get(key); return path==null||StorageIO.content(path)?null:new File(path);
     }
     public synchronized boolean hasDownloadMapping(String key) { return downloadMap.containsKey(key); }
-    public synchronized boolean isDownloaded(String key) { return storage.exists(downloadMap.get(key)); }
+    public boolean isDownloaded(String key) {
+        if(storageMigrating)return false;
+        synchronized(this){return storage.exists(downloadMap.get(key));}
+    }
     public File getDownloadDestination(String key) {
         File dir=getDownloadDirectory();if(!dir.exists()&&!dir.mkdirs())throw new IllegalStateException("无法创建下载目录");
         return new File(dir,downloadName(key));
@@ -334,12 +337,12 @@ public class LocalCacheManager {
     public synchronized void removeDownloadedFile(String key) { deleteDownloadedCopy(key); }
 
     private volatile long snapshotRevision;
-    private long snapshotEpoch;
+    private volatile long snapshotEpoch;
     private final java.util.concurrent.CopyOnWriteArrayList<Runnable> snapshotListeners =
             new java.util.concurrent.CopyOnWriteArrayList<>();
 
     public long getSnapshotRevision() { return snapshotRevision; }
-    public synchronized long getSnapshotEpoch() { return snapshotEpoch; }
+    public long getSnapshotEpoch() { return snapshotEpoch; }
     public void addSnapshotListener(Runnable listener) { snapshotListeners.add(listener); }
     public void removeSnapshotListener(Runnable listener) { snapshotListeners.remove(listener); }
     private void snapshotsChanged() {

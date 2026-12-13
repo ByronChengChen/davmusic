@@ -23,7 +23,7 @@ public class SafStorageIntegrationTest {
         context=RuntimeEnvironment.getApplication();
         context.getSharedPreferences("davmusic_cache",0).edit().clear().commit();
         java.lang.reflect.Field instance=LocalCacheManager.class.getDeclaredField("instance");instance.setAccessible(true);instance.set(null,null);
-        provider=new TestDocuments();provider.root=Files.createTempDirectory("documents").toFile();provider.attachInfo(context,new android.content.pm.ProviderInfo());
+        provider=new TestDocuments();provider.root=Files.createTempDirectory("documents").toFile();android.content.pm.ProviderInfo info=new android.content.pm.ProviderInfo();info.authority="storage.test";info.exported=true;provider.attachInfo(context,info);
         ShadowContentResolver.registerProviderInternal("storage.test",provider);
         tree=Uri.parse("content://storage.test/tree/root");
         cache=LocalCacheManager.getInstance(context);
