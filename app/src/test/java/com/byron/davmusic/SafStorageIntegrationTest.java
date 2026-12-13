@@ -115,7 +115,7 @@ public class SafStorageIntegrationTest {
             check();String[] cols=projection==null?new String[]{"document_id","_display_name","mime_type","_size"}:projection;MatrixCursor c=new MatrixCursor(cols);
             String doc=id(uri);File parent=file(doc);
             if(uri.getPath().endsWith("/children")){
-                for(Map.Entry<String,File> entry:files.entrySet())if(entry.getValue().getParentFile().equals(parent))row(c,cols,entry.getKey(),entry.getValue());
+                for(Map.Entry<String,File> entry:files.entrySet())if(entry.getValue().exists()&&entry.getValue().getParentFile().equals(parent))row(c,cols,entry.getKey(),entry.getValue());
             }else if(parent!=null&&parent.exists())row(c,cols,doc,parent);
             return c;
         }
