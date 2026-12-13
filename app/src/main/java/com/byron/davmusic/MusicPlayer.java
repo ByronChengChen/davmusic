@@ -591,6 +591,7 @@ public class MusicPlayer {
     }
 
     public void play(String url, String displayName) {
+        if(LocalCacheManager.getInstance(context).isStorageMigrating()){notifyError("存储迁移中");return;}
         if (url == null || url.isEmpty()) {
             notifyError("播放 URL 为空");
             return;
@@ -637,6 +638,8 @@ public class MusicPlayer {
                     return;
                 }
                 mp.setDataSource(file.getAbsolutePath());
+            } else if(url.startsWith("content://")) {
+                mp.setDataSource(context,Uri.parse(url));
             } else {
                 // 在线播放：带上「这一首所属服务器」的认证头。
                 // authHeaders 已由 playFile → applyAuthHeadersFor() 按条目刷新。
@@ -725,6 +728,8 @@ public class MusicPlayer {
                     return;
                 }
                 next.setDataSource(f.getAbsolutePath());
+            } else if(url.startsWith("content://")) {
+                next.setDataSource(context,Uri.parse(url));
             } else {
                 Uri uri = Uri.parse(url);
                 // 【多服务器】预加载的下一首可能属于另一台服务器，
@@ -823,11 +828,11 @@ public class MusicPlayer {
 
         // ① 本地副本优先。缓存键带服务器 id，天然不会串到别的服务器
         String key = file.getCacheKey();
-        if (cm.isDownloaded(key)) {
-            File local = cm.getLocalFile(key);
-            if (local != null && local.exists()) {
-                return "file://" + local.getAbsolutePath();
-            }
+        if(cm.isStorageMigrating())return null;
+        if(cm.hasDownloadMapping(key)) {
+            // Missing grant/media is an explicit local failure, never a silent network fallback.
+            if(!cm.isDownloaded(key)){rlog.w(TAG,"本地存储不可用，请检查介质及授权");return null;}
+            android.net.Uri local=cm.getLocalUri(key);return local==null?null:local.toString();
         }
 
         // ② 远端流：用条目所属服务器的客户端

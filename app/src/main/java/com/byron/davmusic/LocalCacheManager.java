@@ -32,6 +32,13 @@ public class LocalCacheManager {
 
     private static LocalCacheManager instance;
     private Context context;
+    private StorageIO storage;
+    private volatile boolean storageMigrating;
+    public boolean isStorageMigrating() { return storageMigrating; }
+    public synchronized boolean beginStorageMigration() {
+        if(storageMigrating) return false; storageMigrating=true; return true;
+    }
+    public void endStorageMigration() { storageMigrating=false; }
     private SharedPreferences preferences;
     private Map<String, String> downloadMap; // remotePath -> localPath
     private final java.util.concurrent.CopyOnWriteArrayList<Runnable> downloadListeners =
@@ -46,10 +53,12 @@ public class LocalCacheManager {
     private LocalCacheManager(Context context) {
         this.context = context.getApplicationContext();
         this.preferences = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        storage = new StorageIO(this.context);
+        recoverStorageMigration();
         loadDownloadMap();
         // 旧版本快照曾存放在 cacheDir 下，升级后搬到持久目录；
         // 旧目录一旦迁移干净即被删除，之后这里只是一次负向 exists() 检查
-        migrateLegacySnapshotsIfNeeded();
+        if(!preferences.contains("snapshot_root"))migrateLegacySnapshotsIfNeeded();
     }
 
     public static synchronized LocalCacheManager getInstance(Context context) {
@@ -60,35 +69,48 @@ public class LocalCacheManager {
     }
 
     // 下载文件存储管理
-    public synchronized File getLocalFile(String remotePath) {
-        String localPath = downloadMap.get(remotePath);
-        if (localPath != null) {
-            return new File(localPath);
-        }
-        return null;
+    public synchronized String getLocalLocation(String key) { return downloadMap.get(key); }
+    public synchronized android.net.Uri getLocalUri(String key) {
+        String path=downloadMap.get(key); if(path==null) return null;
+        return StorageIO.content(path)?android.net.Uri.parse(path):android.net.Uri.fromFile(new File(path));
     }
-
-    public synchronized boolean isDownloaded(String remotePath) {
-        if (downloadMap.containsKey(remotePath)) {
-            File file = new File(downloadMap.get(remotePath));
-            return file.exists();
-        }
-        return false;
+    public synchronized File getLocalFile(String key) {
+        String path=downloadMap.get(key); return path==null||StorageIO.content(path)?null:new File(path);
     }
-
-    public File getDownloadDestination(String remotePath) {
-        String fileName = getHashFromPath(remotePath) + getFileExtension(remotePath);
-        File downloadDir = getDownloadDirectory();
-        if (!downloadDir.exists()) {
-            downloadDir.mkdirs();
-        }
-        return new File(downloadDir, fileName);
+    public synchronized boolean hasDownloadMapping(String key) { return downloadMap.containsKey(key); }
+    public synchronized boolean isDownloaded(String key) { return storage.exists(downloadMap.get(key)); }
+    public File getDownloadDestination(String key) {
+        File dir=getDownloadDirectory();if(!dir.exists()&&!dir.mkdirs())throw new IllegalStateException("无法创建下载目录");
+        return new File(dir,downloadName(key));
     }
-
-    public synchronized void markFileDownloaded(String remotePath, File localFile) {
-        downloadMap.put(remotePath, localFile.getAbsolutePath());
-        saveDownloadMap();
-        downloadsChanged();
+    private String downloadName(String key) { return getHashFromPath(key)+getFileExtension(key); }
+    public synchronized void markFileDownloaded(String key,File file) {
+        downloadMap.put(key,file.getAbsolutePath()); saveDownloadMap(); downloadsChanged();
+    }
+    /** Called on download worker, after transfer size verification. Publish only complete bytes. */
+    public synchronized String publishDownload(String key,File partial) throws IOException {
+        if(storageMigrating) throw new IOException("存储迁移中");
+        String root=storageRoot(false);
+        String target;
+        if(!StorageIO.content(root)) {
+            target=new File(root,downloadName(key)).getAbsolutePath();
+            File dir=new File(root);if(!dir.exists()&&!dir.mkdirs())throw new IOException("无法创建下载目录");
+            File staging=File.createTempFile("download-",".part",dir);
+            try {
+                storage.copyVerified(partial.getAbsolutePath(),staging.getAbsolutePath(),()->false);
+                java.nio.file.Files.move(staging.toPath(),new File(target).toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }finally{staging.delete();}
+        } else {
+            target=storage.create(root,downloadName(key)+"-"+java.util.UUID.randomUUID());
+            try {storage.copyVerified(partial.getAbsolutePath(),target,()->false);}
+            catch(IOException e){try{storage.delete(target);}catch(IOException ignored){}throw e;}
+        }
+        Map<String,String> next=new HashMap<>(downloadMap);next.put(key,target);
+        if(!preferences.edit().putString(KEY_DOWNLOAD_MAP,new JSONObject(next).toString()).commit())throw new IOException("无法提交下载映射");
+        String old=downloadMap.put(key,target);
+        partial.delete(); downloadsChanged();
+        if(old!=null&&!old.equals(target))try{storage.delete(old);}catch(IOException e){Log.w(TAG,"旧下载清理失败",e);}
+        return target;
     }
 
     // ---- 离线可用文件索引 ----
@@ -170,8 +192,8 @@ public class LocalCacheManager {
                 JSONObject entry = idx.optJSONObject(remotePath);
                 if (entry == null) continue;
 
-                File local = getLocalFile(remotePath);
-                if (local == null || !local.exists() || local.length() == 0) {
+                String local = getLocalLocation(remotePath);
+                if (local == null || !storage.exists(local) || storage.size(local) == 0) {
                     continue;   // 本地文件已被清理，跳过
                 }
 
@@ -182,7 +204,7 @@ public class LocalCacheManager {
                     // 直接子项：一首歌
                     String name = entry.optString("name", lastSegment(remotePath));
                     result.add(makeLocalFile(remotePath, name,
-                            entry.optLong("size", local.length()), false));
+                            entry.optLong("size", storage.size(local)), false));
                 } else if (parent.startsWith(base + "/") || "/".equals(base)) {
                     // 深层条目：把中间层级作为子目录呈现
                     String rest = "/".equals(base)
@@ -276,8 +298,8 @@ public class LocalCacheManager {
             java.util.Iterator<String> keys = idx.keys();
             while (keys.hasNext()) {
                 String p = keys.next();
-                File f = getLocalFile(p);
-                if (f != null && f.exists() && f.length() > 0) n++;
+                String f = getLocalLocation(p);
+                if (f != null && storage.exists(f) && storage.size(f) > 0) n++;
             }
         } catch (Exception ignored) {
         }
@@ -290,43 +312,26 @@ public class LocalCacheManager {
 
     /** Delete bytes first; failed/unexpected targets retain both persistent records. */
     synchronized DirectoryDeletion.Outcome deleteDownloadedCopy(String key) {
-        String path = downloadMap.get(key);
-        boolean existed = false;
-        if (path != null) {
-            File target = new File(path);
-            try {
-                File expected = getDownloadDestination(key);
-                if (!target.getCanonicalFile().equals(expected.getAbsoluteFile())
-                        || !expected.getCanonicalFile().getParentFile().equals(getDownloadDirectory().getCanonicalFile())) {
-                    return DirectoryDeletion.Outcome.FAILED;
-                }
-                // Refuse aliases to any other entry, even if the metadata was corrupted.
-                for (Map.Entry<String,String> entry : downloadMap.entrySet()) {
-                    if (!entry.getKey().equals(key) && new File(entry.getValue()).getCanonicalFile().equals(target.getCanonicalFile()))
-                        return DirectoryDeletion.Outcome.FAILED;
-                }
-                existed = target.exists();
-                if (existed && (!target.isFile() || !target.delete())) return DirectoryDeletion.Outcome.FAILED;
-            } catch (Exception e) { return DirectoryDeletion.Outcome.FAILED; }
-        }
-        downloadMap.remove(key);
-        removeOfflineIndex(key);
-        saveDownloadMap();
-        downloadsChanged();
-        return existed ? DirectoryDeletion.Outcome.DELETED : DirectoryDeletion.Outcome.MISSING;
+        String path=downloadMap.get(key);boolean existed=false;
+        if(path!=null)try {
+            if(!ownedDownload(key,path))return DirectoryDeletion.Outcome.FAILED;
+            for(Map.Entry<String,String> entry:downloadMap.entrySet())if(!entry.getKey().equals(key)&&entry.getValue().equals(path))return DirectoryDeletion.Outcome.FAILED;
+            existed=storage.exists(path);
+            // A revoked grant or unmounted volume is not evidence of deletion.
+            storage.list(storageRoot(false));
+            storage.delete(path);
+        }catch(IOException e){return DirectoryDeletion.Outcome.FAILED;}
+        downloadMap.remove(key);removeOfflineIndex(key);saveDownloadMap();downloadsChanged();
+        return existed?DirectoryDeletion.Outcome.DELETED:DirectoryDeletion.Outcome.MISSING;
     }
-
-    public synchronized void removeDownloadedFile(String remotePath) {
-        String localPath = downloadMap.remove(remotePath);
-        if (localPath != null) {
-            File file = new File(localPath);
-            if (file.exists()) {
-                file.delete();
-            }
-            saveDownloadMap();
-            downloadsChanged();
-        }
+    private boolean ownedDownload(String key,String path) throws IOException {
+        String root=storageRoot(false);
+        if(StorageIO.content(root))return storage.list(root).contains(path);
+        if(StorageIO.content(path))return false;
+        File target=new File(path).getCanonicalFile();File parent=new File(root).getCanonicalFile();
+        return target.getParentFile().equals(parent) && (target.getName().equals(downloadName(key)) || target.getName().startsWith(downloadName(key)+"-"));
     }
+    public synchronized void removeDownloadedFile(String key) { deleteDownloadedCopy(key); }
 
     private volatile long snapshotRevision;
     private long snapshotEpoch;
@@ -343,97 +348,72 @@ public class LocalCacheManager {
         for (Runnable listener : snapshotListeners) listener.run();
     }
 
-    /** Called only on the search worker; no remote requests, no legacy offline index. */
+    private String storageRoot(boolean snapshots) throws IOException {
+        String configured=preferences.getString(snapshots?"snapshot_root":"download_root",null);
+        return configured==null?storage.defaultRoot(snapshots):configured;
+    }
+    public synchronized String storageDescription(boolean snapshots) {
+        try {return storageRoot(snapshots);} catch(IOException e){return e.getMessage();}
+    }
+    private JSONObject snapshotPointers() throws JSONException { return new JSONObject(preferences.getString("snapshot_pointers","{}")); }
+    private String snapshotLocation(String key) throws IOException,JSONException {
+        String root=storageRoot(true);
+        if(!StorageIO.content(root))return storage.find(root,getHashFromPath(key)+".json");
+        return snapshotPointers().optString(getHashFromPath(key)+".json",null);
+    }
+    private Map<String,String> snapshotEntries() throws IOException,JSONException {
+        Map<String,String> entries=new java.util.TreeMap<>();String root=storageRoot(true);
+        if(StorageIO.content(root)) {
+            JSONObject pointers=snapshotPointers();Iterator<String> names=pointers.keys();
+            while(names.hasNext()){String name=names.next();entries.put(name,pointers.getString(name));}
+        } else for(String path:storage.list(root)) {String name=storage.name(path);if(name.matches("[0-9a-f]{16}\\.json"))entries.put(name,path);}
+        return entries;
+    }
     public synchronized List<WebDAVFile> loadSearchSnapshots() {
-        List<WebDAVFile> result = new ArrayList<>();
-        File[] paths = getSnapshotDirectory().listFiles((dir, name) -> name.endsWith(".json"));
-        if (paths == null) return result;
-        java.util.Arrays.sort(paths, java.util.Comparator.comparing(File::getName));
-        for (File path : paths) {
-            try {
-                JSONObject snapshot = new JSONObject(new String(java.nio.file.Files.readAllBytes(path.toPath()),
-                        java.nio.charset.StandardCharsets.UTF_8));
-                JSONArray entries = snapshot.getJSONArray("files");
-                List<WebDAVFile> directory = new ArrayList<>();
-                for (int i = 0; i < entries.length(); i++) directory.add(jsonToFile(entries.getJSONObject(i)));
-                result.addAll(directory);
-            } catch (IOException | JSONException e) {
-                Log.w(TAG, "搜索跳过损坏快照: " + path.getName());
-            }
-        }
+        List<WebDAVFile> result=new ArrayList<>();
+        try {for(String path:snapshotEntries().values())try {
+            JSONArray files=new JSONObject(new String(storage.bytes(path),java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("files");
+            for(int i=0;i<files.length();i++)result.add(jsonToFile(files.getJSONObject(i)));
+        }catch(IOException|JSONException e){Log.w(TAG,"跳过不可读快照",e);}}
+        catch(IOException|JSONException e){Log.w(TAG,"快照存储不可用",e);}
         return result;
     }
-
-    public synchronized void saveSnapshotIfCurrent(String path, List<WebDAVFile> files, long epoch) {
-        if (snapshotEpoch == epoch) saveSnapshot(path, files);
+    public synchronized void saveSnapshotIfCurrent(String path,List<WebDAVFile> files,long epoch) {
+        if(snapshotEpoch==epoch)saveSnapshot(path,files);
     }
-
-    // 文件夹快照管理
-    public synchronized void saveSnapshot(String folderPath, List<WebDAVFile> files) {
+    public synchronized void saveSnapshot(String folderPath,List<WebDAVFile> files) {
         try {
-            JSONObject snapshot = new JSONObject();
-            snapshot.put("path", folderPath);
-            snapshot.put("timestamp", System.currentTimeMillis());
-            
-            JSONArray filesArray = new JSONArray();
-            for (WebDAVFile file : files) {
-                filesArray.put(fileToJson(file));
+            JSONObject snapshot=new JSONObject();snapshot.put("path",folderPath);snapshot.put("timestamp",System.currentTimeMillis());
+            JSONArray array=new JSONArray();for(WebDAVFile file:files)array.put(fileToJson(file));snapshot.put("files",array);
+            String root=storageRoot(true),name=getHashFromPath(folderPath)+".json";
+            if(!StorageIO.content(root)){storage.list(root);AtomicSnapshotWriter.write(new File(root,name),snapshot.toString());}
+            else {
+                String target=storage.create(root,name+"-"+java.util.UUID.randomUUID());
+                try(OutputStream out=storage.write(target)){out.write(snapshot.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+                // Read before publishing: a failed write leaves previous pointer intact.
+                new JSONObject(new String(storage.bytes(target),java.nio.charset.StandardCharsets.UTF_8));
+                JSONObject pointers=snapshotPointers();String old=pointers.optString(name,null);pointers.put(name,target);
+                if(!preferences.edit().putString("snapshot_pointers",pointers.toString()).commit())throw new IOException("快照提交失败");
+                if(old!=null)try{storage.delete(old);}catch(IOException e){Log.w(TAG,"旧快照清理失败",e);}
             }
-            snapshot.put("files", filesArray);
-            
-            String snapshotJson = snapshot.toString();
-            File snapshotFile = getSnapshotFile(folderPath);
-            
-            AtomicSnapshotWriter.write(snapshotFile, snapshotJson);
             snapshotsChanged();
-            
-            Log.d(TAG, "Saved snapshot for: " + folderPath);
-        } catch (JSONException | IOException e) {
-            Log.e(TAG, "Failed to save snapshot: " + folderPath, e);
-        }
+        }catch(IOException|JSONException e){Log.e(TAG,"快照保存失败",e);}
     }
-
-    public List<WebDAVFile> loadSnapshot(String folderPath) {
-        File snapshotFile = getSnapshotFile(folderPath);
-        if (!snapshotFile.exists()) {
-            return null;
-        }
-        
+    public synchronized List<WebDAVFile> loadSnapshot(String folderPath) {
         try {
-            // Read through one open file, not length(path) followed by open(path):
-            // an atomic replacement between those calls can change the snapshot size.
-            byte[] buffer = java.nio.file.Files.readAllBytes(snapshotFile.toPath());
-            String jsonStr = new String(buffer, java.nio.charset.StandardCharsets.UTF_8);
-            JSONObject snapshot = new JSONObject(jsonStr);
-            
-            JSONArray filesArray = snapshot.getJSONArray("files");
-            List<WebDAVFile> files = new ArrayList<>();
-            
-            for (int i = 0; i < filesArray.length(); i++) {
-                JSONObject fileJson = filesArray.getJSONObject(i);
-                WebDAVFile file = jsonToFile(fileJson);
-                files.add(file);
-            }
-            
-            Log.d(TAG, "Loaded snapshot for: " + folderPath + ", files: " + files.size());
-            return files;
-        } catch (IOException | JSONException e) {
-            Log.e(TAG, "Failed to load snapshot: " + folderPath, e);
-            return null;
-        }
+            String path=snapshotLocation(folderPath);if(path==null)return null;
+            JSONArray array=new JSONObject(new String(storage.bytes(path),java.nio.charset.StandardCharsets.UTF_8)).getJSONArray("files");
+            List<WebDAVFile> files=new ArrayList<>();for(int i=0;i<array.length();i++)files.add(jsonToFile(array.getJSONObject(i)));return files;
+        }catch(IOException|JSONException e){Log.e(TAG,"快照读取失败",e);return null;}
     }
-
     public synchronized void deleteSnapshot(String folderPath) {
-        File snapshotFile = getSnapshotFile(folderPath);
-        if (snapshotFile.exists()) {
-            snapshotFile.delete();
-        }
-        snapshotsChanged();
+        try {String path=snapshotLocation(folderPath);if(path!=null)storage.delete(path);
+            JSONObject pointers=snapshotPointers();pointers.remove(getHashFromPath(folderPath)+".json");
+            preferences.edit().putString("snapshot_pointers",pointers.toString()).commit();snapshotsChanged();
+        }catch(IOException|JSONException e){Log.w(TAG,"快照删除失败",e);}
     }
-
-    public boolean hasSnapshot(String folderPath) {
-        File snapshotFile = getSnapshotFile(folderPath);
-        return snapshotFile.exists();
+    public synchronized boolean hasSnapshot(String folderPath) {
+        try{return storage.exists(snapshotLocation(folderPath));}catch(IOException|JSONException e){return false;}
     }
 
     // ---- 服务器归属隔离（多服务器 v1.29）----
@@ -446,80 +426,26 @@ public class LocalCacheManager {
 
     /** 清空所有目录快照（仅在「清空缓存」时用；切换服务器不再需要调用） */
     public synchronized void clearSnapshots() {
-        snapshotEpoch++;
-        snapshotsChanged();
+        snapshotEpoch++;snapshotsChanged();
         try {
-            File dir = getSnapshotDirectory();
-            if (dir != null && dir.exists() && dir.isDirectory()) {
-                File[] files = dir.listFiles();
-                if (files != null) {
-                    for (File f : files) {
-                        if (!f.delete()) {
-                            Log.w(TAG, "快照删除失败: " + f.getAbsolutePath());
-                        }
-                    }
-                }
-            }
-            Log.d(TAG, "已清空全部目录快照");
-        } catch (Exception e) {
-            Log.e(TAG, "清空目录快照失败", e);
-        }
+            JSONObject retained=new JSONObject();
+            for(Map.Entry<String,String> entry:snapshotEntries().entrySet())try{storage.delete(entry.getValue());}
+                catch(IOException e){retained.put(entry.getKey(),entry.getValue());Log.w(TAG,"快照清理失败",e);}
+            preferences.edit().putString("snapshot_pointers",retained.toString()).commit();
+        }catch(IOException|JSONException e){Log.w(TAG,"快照存储不可用",e);}
     }
-
-    // 清空缓存
     public synchronized void clearAllCache() {
-        // 清空下载文件
-        for (String localPath : downloadMap.values()) {
-            File file = new File(localPath);
-            if (file.exists()) {
-                file.delete();
-            }
-        }
-        downloadMap.clear();
-        preferences.edit().remove(KEY_DOWNLOAD_MAP).apply();
-        downloadsChanged();
-        
-        // Same lock/epoch as publication: no half-cleared search corpus.
+        for(String key:new ArrayList<>(downloadMap.keySet()))deleteDownloadedCopy(key);
         clearSnapshots();
-
-        // 清空歌词缓存（LyricsActivity 的 filesDir/lyrics）。
-        // 歌词是派生数据，清缓存后重新打开歌曲会重新拉取，不需要保留。
-        File lyricsDir = new File(context.getFilesDir(), "lyrics");
-        if (lyricsDir.exists() && lyricsDir.isDirectory()) {
-            File[] lyricFiles = lyricsDir.listFiles();
-            if (lyricFiles != null) {
-                for (File file : lyricFiles) {
-                    file.delete();
-                }
-            }
-        }
-
-        Log.d(TAG, "Cleared all cache");
+        File lyrics=new File(context.getFilesDir(),"lyrics");File[] files=lyrics.listFiles();
+        if(files!=null)for(File file:files)if(file.isFile())file.delete();
     }
-
-    public long getCacheSize() {
-        long totalSize = 0;
-        
-        // 计算下载文件大小
-        for (String localPath : downloadMap.values()) {
-            File file = new File(localPath);
-            if (file.exists()) {
-                totalSize += file.length();
-            }
-        }
-        
-        // 计算快照文件大小
-        File snapshotDir = getSnapshotDirectory();
-        if (snapshotDir.exists() && snapshotDir.isDirectory()) {
-            File[] snapshotFiles = snapshotDir.listFiles();
-            if (snapshotFiles != null) {
-                for (File file : snapshotFiles) {
-                    totalSize += file.length();
-                }
-            }
-        }
-        
-        return totalSize;
+    public synchronized long getCacheSize() {
+        long total=0;
+        for(String path:downloadMap.values())try{total+=storage.size(path);}catch(IOException ignored){}
+        try{for(String path:snapshotEntries().values())try{total+=storage.size(path);}catch(IOException ignored){}}
+        catch(IOException|JSONException ignored){}
+        return total;
     }
 
     // 私有辅助方法
@@ -554,11 +480,8 @@ public class LocalCacheManager {
     }
 
     private File getDownloadDirectory() {
-        File externalFilesDir = context.getExternalFilesDir(null);
-        if (externalFilesDir == null) {
-            externalFilesDir = context.getFilesDir();
-        }
-        return new File(externalFilesDir, DOWNLOAD_DIR);
+        try {String root=storageRoot(false);if(StorageIO.content(root))throw new IllegalStateException("SAF 不是 File");return new File(root);}
+        catch(IOException e){throw new IllegalStateException(e);}
     }
 
     /**
@@ -700,6 +623,83 @@ public class LocalCacheManager {
         return "";
     }
 
+    private static final String MIGRATION="storage_migration";
+    private String migrationWarning;
+    public synchronized String migrationWarning() { return migrationWarning; }
+    /** Recovery runs before map loading; the single durable preferences commit is the decision. */
+    private void recoverStorageMigration() {
+        String raw=preferences.getString(MIGRATION,null);if(raw==null)return;
+        try {
+            JSONObject journal=new JSONObject(raw);boolean committed=journal.optBoolean("committed");
+            JSONArray entries=journal.getJSONArray("entries");boolean failed=false;
+            for(int i=0;i<entries.length();i++) {
+                JSONObject entry=entries.getJSONObject(i);
+                String path=committed?entry.getString("source"):entry.optString("target",null);
+                if(path==null)path=storage.find(journal.getString("targetRoot"),entry.getString("name"));
+                if(path==null)continue;
+                try {
+                    String cleanupRoot=journal.getString(committed?"sourceRoot":"targetRoot");
+                    if(storage.list(cleanupRoot).contains(path))storage.delete(path);
+                }catch(IOException e){failed=true;Log.w(TAG,"迁移清理失败",e);}
+            }
+            if(!failed) {
+                if(!preferences.edit().remove(MIGRATION).commit())throw new IOException("恢复日志提交失败");
+                migrationWarning=null;
+            }else migrationWarning=committed?"已切换目录，但旧文件清理失败；原文件仍保留，请恢复介质/授权后重启":"迁移未提交，原配置保留；目标残留清理失败，请恢复介质/授权后重启";
+        }catch(IOException|JSONException e){migrationWarning="迁移恢复失败，原数据保留："+e.getMessage();Log.e(TAG,migrationWarning,e);}
+    }
+    public synchronized String migrateStorage(boolean snapshots,android.net.Uri selectedTree,
+            java.util.function.BooleanSupplier cancelled,java.util.function.Consumer<String> progress) throws IOException {
+        if(!storageMigrating)throw new IOException("未取得迁移锁");
+        if(preferences.contains(MIGRATION)) {recoverStorageMigration();if(preferences.contains(MIGRATION))throw new IOException(migrationWarning);}
+        snapshotEpoch++; // Reject every network request started before this boundary.
+        String oldRoot=storageRoot(snapshots);
+        String root=selectedTree==null?storage.defaultRoot(snapshots):storage.dedicated(selectedTree,snapshots);
+        if(root.equals(oldRoot))return "已经使用默认目录";
+        storage.probe(oldRoot);storage.probe(root);
+        try {
+            Map<String,String> sources=snapshots?snapshotEntries():new java.util.TreeMap<>(downloadMap);
+            if(!snapshots)for(Map.Entry<String,String> source:sources.entrySet())if(!ownedDownload(source.getKey(),source.getValue()))throw new IOException("下载映射指向未拥有的文件，已停止迁移");
+            // Include every app-managed file, including interrupted temp/orphan writes, not just new data.
+            Map<String,String> extra=new java.util.TreeMap<>();
+            for(String source:storage.list(oldRoot)) {
+                String name=storage.name(source);
+                if((StorageIO.content(oldRoot)||name.matches("[0-9a-f]{16}.*")||name.endsWith(".part")||name.startsWith(".snapshot-"))&&!sources.containsValue(source))extra.put("orphan:"+name,source);
+            }
+            sources.putAll(extra);
+            JSONObject journal=new JSONObject();journal.put("committed",false);journal.put("targetRoot",root);journal.put("sourceRoot",oldRoot);
+            JSONArray entries=new JSONArray();journal.put("entries",entries);
+            if(!preferences.edit().putString(MIGRATION,journal.toString()).commit())throw new IOException("无法写入迁移日志");
+            Map<String,String> next=new HashMap<>();int done=0;
+            for(Map.Entry<String,String> source:sources.entrySet()) {
+                if(cancelled.getAsBoolean())throw new IOException("已取消，原目录保留");
+                String name;
+                if(snapshots&&!source.getKey().startsWith("orphan:"))name=source.getKey();
+                else if(!snapshots&&!source.getKey().startsWith("orphan:"))name=downloadName(source.getKey());
+                else name=storage.name(source.getValue());
+                // Unique staged names avoid replacing any destination bytes before commit.
+                if(!snapshots||StorageIO.content(root)||source.getKey().startsWith("orphan:"))name+="-"+java.util.UUID.randomUUID();
+                if(storage.find(root,name)!=null)throw new IOException("目标已有同名文件；为保护数据，未切换目录");
+                JSONObject entry=new JSONObject();entry.put("source",source.getValue());entry.put("name",name);entries.put(entry);
+                if(!preferences.edit().putString(MIGRATION,journal.toString()).commit())throw new IOException("无法保存迁移日志");
+                String target=storage.create(root,name);entry.put("target",target);
+                if(!preferences.edit().putString(MIGRATION,journal.toString()).commit())throw new IOException("无法保存迁移日志");
+                storage.copyVerified(source.getValue(),target,cancelled);
+                if(!source.getKey().startsWith("orphan:"))next.put(source.getKey(),target);
+                progress.accept("复制并校验 "+(++done)+" / "+sources.size());
+            }
+            if(cancelled.getAsBoolean())throw new IOException("已取消，原目录保留");
+            journal.put("committed",true);
+            SharedPreferences.Editor editor=preferences.edit().putString(snapshots?"snapshot_root":"download_root",root)
+                    .putString(snapshots?"snapshot_pointers":KEY_DOWNLOAD_MAP,new JSONObject(next).toString()).putString(MIGRATION,journal.toString());
+            if(!editor.commit())throw new IOException("配置提交失败，原目录保留");
+            if(!snapshots){downloadMap=new HashMap<>(next);downloadsChanged();}else snapshotsChanged();
+            recoverStorageMigration();
+            return migrationWarning==null?"迁移完成，全部文件已校验":"迁移完成。"+migrationWarning;
+        }catch(JSONException e){recoverStorageMigration();throw new IOException("迁移日志错误",e);}
+        catch(IOException|RuntimeException e){recoverStorageMigration();throw new IOException(e.getMessage(),e);}
+    }
+
     private JSONObject fileToJson(WebDAVFile file) throws JSONException {
         JSONObject json = new JSONObject();
         json.put("href", file.getHref());
@@ -750,7 +750,8 @@ public class LocalCacheManager {
             }
         }
         
-        file.setLocalPath(json.optString("localPath"));
+        // Download map, not stale snapshot metadata, owns the location.
+        file.setLocalPath(null);
         file.setServerId(json.optString("serverId"));
         file.setServerName(json.optString("serverName"));
         return file;

@@ -32,13 +32,13 @@ final class CachedTrackDownloader implements DirectoryDownloadTask.Backend {
         ServerProfile owner=null;
         for (ServerProfile s:ServerStore.list(context)) if (s.getId().equals(file.getServerId())) { owner=s; break; }
         if (owner==null) { completion.complete(false,"服务器不存在"); return; }
-        File destination=cache.getDownloadDestination(file.getCacheKey());
+        if(cache.isStorageMigrating()){completion.complete(false,"存储迁移中");return;}
         final File partial;
-        try { partial=File.createTempFile("download-",".part",destination.getParentFile()); }
-        catch (Exception e) { completion.complete(false,e.getMessage()); return; }
-        synchronized (activeKeys) {
-            if (!activeKeys.add(file.getCacheKey())) {
-                partial.delete(); completion.complete(false,"该歌曲仍在下载，请稍后手动重下"); return;
+        try { partial=File.createTempFile("download-",".part",context.getCacheDir()); }
+        catch(Exception e){completion.complete(false,e.getMessage());return;}
+        synchronized(activeKeys) {
+            if(cache.isStorageMigrating()||!activeKeys.add(file.getCacheKey())) {
+                partial.delete();completion.complete(false,"存储忙，请稍后重试");return;
             }
         }
         file.setDownloadState(WebDAVFile.DownloadState.DOWNLOADING);
@@ -50,15 +50,15 @@ final class CachedTrackDownloader implements DirectoryDownloadTask.Backend {
                     main.post(()-> { if (progress!=null) progress.accept(value); });
                 }
                 public void onSuccess(Object result) {
+                    final String location;
+                    try {
+                        if(partial.length()==0||(file.getContentLength()>0&&partial.length()!=file.getContentLength()))throw new java.io.IOException("下载不完整");
+                        location=cache.publishDownload(file.getCacheKey(),partial);
+                    }catch(Exception e){main.post(()->failed(e.getMessage()));return;}
                     main.post(()-> {
-                        if (partial.length()==0 || (file.getContentLength()>0 && partial.length()!=file.getContentLength())
-                                || !partial.renameTo(destination)) {
-                            failed("文件不完整或无法保存"); return;
-                        }
-                        synchronized (activeKeys) { activeKeys.remove(file.getCacheKey()); }
-                        cache.markFileDownloaded(file.getCacheKey(),destination);
+                        synchronized(activeKeys){activeKeys.remove(file.getCacheKey());}
                         file.setDownloadState(WebDAVFile.DownloadState.DOWNLOADED);
-                        file.setLocalPath(destination.getAbsolutePath()); completion.complete(true,null);
+                        file.setLocalPath(location);completion.complete(true,null);
                     });
                 }
                 public void onError(Exception e) { main.post(()->failed(e.getMessage())); }

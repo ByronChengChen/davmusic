@@ -1034,3 +1034,6 @@ testOptions {
 > 仪器测试才需要设备/AVD，本项目不采用。测试报告作为 `unit-test-report` artifact 上传。
 >
 > MockWebServer 未引入；当前用例不触网（`WebDAVResponseParser` 接受 XML 字符串，不需要 HTTP）。
+
+## 可配置存储
+参见 [独立存储规格](../configurable-storage/design.md)；默认路径兼容、SAF 与事务迁移规则以该规格为准。

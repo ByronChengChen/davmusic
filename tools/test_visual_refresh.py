@@ -179,7 +179,7 @@ class VisualRefreshContracts(unittest.TestCase):
                 continue
             if p.name in {'MainActivity.java', 'SearchActivity.java', 'SearchSongHistoryStore.java',
                           'DirectoryDownloadTask.java', 'CachedTrackDownloader.java', 'DownloadTaskDialog.java',
-                          'DirectoryDeletion.java', 'LocalCacheManager.java',  # v1.70 local deletion + persistence tests.
+                          'DirectoryDeletion.java', 'LocalCacheManager.java', 'StorageIO.java',  # v1.71 storage migration tests.
                           'WebDAVClient.java'}:
                 continue
             before = original(str(p.relative_to(ROOT))).decode()
@@ -187,7 +187,7 @@ class VisualRefreshContracts(unittest.TestCase):
 
     def test_version_only_gradle_change(self):
         p = 'app/build.gradle'
-        expected = original(p).decode().replace('versionCode 153', 'versionCode 170').replace('versionName "1.53"', 'versionName "1.70"')
+        expected = original(p).decode().replace('versionCode 153', 'versionCode 171').replace('versionName "1.53"', 'versionName "1.71"')
         self.assertEqual(expected, (ROOT/p).read_text())
 
     def test_lyrics_no_fixed_blue(self):

@@ -1065,7 +1065,7 @@ public class MainActivity extends AppCompatActivity implements
             if (!file.isCollection()) {
                 if (cacheManager.isDownloaded(file.getCacheKey())) {
                     file.setDownloadState(WebDAVFile.DownloadState.DOWNLOADED);
-                    file.setLocalPath(cacheManager.getLocalFile(file.getCacheKey()).getAbsolutePath());
+                    file.setLocalPath(cacheManager.getLocalLocation(file.getCacheKey()));
                 } else {
                     boolean active = downloadTask != null && downloadTask.current != null
                             && downloadTask.current.getCacheKey().equals(file.getCacheKey());
@@ -1876,21 +1876,15 @@ public class MainActivity extends AppCompatActivity implements
     }
     
     private void shareFile(WebDAVFile file) {
-        if (file.getDownloadState() == WebDAVFile.DownloadState.DOWNLOADED && file.getLocalPath() != null) {
-            File localFile = new File(file.getLocalPath());
-            if (localFile.exists()) {
-                Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                shareIntent.setType(file.getContentType());
-                shareIntent.putExtra(Intent.EXTRA_STREAM, Uri.fromFile(localFile));
-                startActivity(Intent.createChooser(shareIntent, "分享文件"));
-            } else {
-                toast("本地文件不存在", Toast.LENGTH_SHORT);
-            }
-        } else {
-            toast("请先下载文件", Toast.LENGTH_SHORT);
-        }
+        if(!cacheManager.isDownloaded(file.getCacheKey())){toast("本地文件不可用，请检查存储与授权",Toast.LENGTH_LONG);return;}
+        Uri uri=cacheManager.getLocalUri(file.getCacheKey());
+        if("file".equals(uri.getScheme()))uri=androidx.core.content.FileProvider.getUriForFile(this,getPackageName()+".fileprovider",new File(uri.getPath()));
+        Intent share=new Intent(Intent.ACTION_SEND).setType(file.getContentType());
+        share.putExtra(Intent.EXTRA_STREAM,uri);share.setClipData(android.content.ClipData.newRawUri("audio",uri));
+        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivity(Intent.createChooser(share,"分享文件"));}catch(Exception e){toast("分享失败："+e.getMessage(),Toast.LENGTH_LONG);}
     }
-    
+
     /**
      * 上传入口：弹出选择菜单，然后拉起系统文件选择器。
      *
@@ -2378,10 +2372,7 @@ public class MainActivity extends AppCompatActivity implements
             serverManageLauncher.launch(new Intent(this, ServerManageActivity.class));
             return true;
         } else if (id == R.id.menu_settings) {
-            // 改为进入「WebDAV 服务器管理」页（新增/删除/切换服务器）。
-            // 旧行为是跳 ServerConfigActivity，而它在已配置时会立刻 finish 回主界面，
-            // 等于菜单点了没反应；服务器管理才是这里真正该去的地方。
-            serverManageLauncher.launch(new Intent(this, ServerManageActivity.class));
+            showStorageSettings();
             return true;
         } else if (id == R.id.menu_refresh) {
             onRefresh();
@@ -2406,6 +2397,59 @@ public class MainActivity extends AppCompatActivity implements
         return super.onOptionsItemSelected(item);
     }
     
+    private boolean pickingSnapshots;
+    private final androidx.activity.result.ActivityResultLauncher<Intent> storagePicker=registerForActivityResult(
+            new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),result->{
+        if(result.getResultCode()!=RESULT_OK||result.getData()==null||result.getData().getData()==null)return;
+        Uri tree=result.getData().getData();
+        int flags=result.getData().getFlags()&(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        try {
+            if(flags!=(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION))throw new SecurityException("需要读写授权");
+            getContentResolver().takePersistableUriPermission(tree,flags);
+            startStorageMigration(getPreferences(MODE_PRIVATE).getBoolean("storage_picker_snapshots",pickingSnapshots),tree);
+        }catch(Exception e){toast("目录授权失败："+e.getMessage(),Toast.LENGTH_LONG);}
+    });
+    private void showStorageSettings() {
+        new AlertDialog.Builder(this).setTitle("设置 / 存储目录")
+            .setItems(new String[]{"WebDAV 服务器管理","快照目录","下载目录"},(d,which)->{
+                if(which==0)serverManageLauncher.launch(new Intent(this,ServerManageActivity.class));
+                else showStorageChoice(which==1);
+            }).setNegativeButton("关闭",null).show();
+    }
+    private void showStorageChoice(boolean snapshots) {
+        if(cacheManager.isStorageMigrating()){toast("存储迁移中",Toast.LENGTH_LONG);return;}
+        String description=cacheManager.storageDescription(snapshots);
+        new AlertDialog.Builder(this).setTitle(snapshots?"快照目录":"下载目录")
+            .setMessage(description+"\n\n更改或恢复默认会复制并校验全部现有数据。请选择 SD 卡等存储的子目录；Android 可能限制根目录、Download、Android/data/obb。仅管理应用创建的独立子目录。\n"+
+                    (cacheManager.migrationWarning()==null?"":cacheManager.migrationWarning()))
+            .setPositiveButton("选择目录",(d,w)->{
+                pickingSnapshots=snapshots;
+                getPreferences(MODE_PRIVATE).edit().putBoolean("storage_picker_snapshots",snapshots).apply();
+                Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                storagePicker.launch(intent);
+            }).setNeutralButton("恢复默认",(d,w)->startStorageMigration(snapshots,null))
+            .setNegativeButton("取消",null).show();
+    }
+    private void startStorageMigration(boolean snapshots,Uri tree) {
+        if(!snapshots&&(directoryDeletionBlocked()||!musicPlayer.localDeletionProtectedKeys().isEmpty())) {
+            toast("请完成下载并停止播放（包括暂停及预加载）后再迁移下载目录",Toast.LENGTH_LONG);return;
+        }
+        if(!cacheManager.beginStorageMigration()){toast("存储迁移中",Toast.LENGTH_LONG);return;}
+        java.util.concurrent.atomic.AtomicBoolean cancelled=new java.util.concurrent.atomic.AtomicBoolean();
+        android.app.ProgressDialog dialog=new android.app.ProgressDialog(this);
+        dialog.setTitle("迁移存储");dialog.setMessage("检查目录读写权限…");dialog.setCancelable(false);
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE,"取消",(d,w)->cancelled.set(true));dialog.show();
+        new Thread(()->{
+            String message;
+            try {message=cacheManager.migrateStorage(snapshots,tree,cancelled::get,status->runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())dialog.setMessage(status);}));}
+            catch(Exception e){message="迁移未完成，未切换配置："+e.getMessage();}
+            finally{cacheManager.endStorageMigration();}
+            String result=message;
+            runOnUiThread(()->{if(isFinishing()||isDestroyed())return;dialog.dismiss();toast(result,Toast.LENGTH_LONG);});
+        },"storage-migration").start();
+    }
+
     private void clearCache() {
         new AlertDialog.Builder(this)
                 .setTitle("清空缓存")
