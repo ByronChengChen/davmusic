@@ -1,5 +1,18 @@
 # Requirements — davmusic
 
+## v1.71 三项功能验收与规格导航（2026-12-13）
+
+用户已明确确认以下三项完成；旧版本章节作为历史设计保留，涉及本三项的当前状态以此处链接及独立规格为准。本次只对齐文档、保持 1.71，不新增运行代码或重交 APK。
+
+| 已验收功能 | 需求 | 详细设计 | 任务与证据 |
+|---|---|---|---|
+| 当前目录全部歌曲下载（非递归全库） | [需求](../current-directory-download/requirements.md) | [调用链/状态/并发/发布](../current-directory-download/design.md) | [任务](../current-directory-download/tasks.md) |
+| AB 复读 | [需求](../ab-repeat/requirements.md) | [播放器 ownership/保存/边界](../ab-repeat/design.md)、[配色](../ab-repeat/color-design.md) | [任务](../ab-repeat/tasks.md) |
+| 独立快照及下载目录 | [需求](../configurable-storage/requirements.md) | [SAF/事务/恢复矩阵](../configurable-storage/design.md) | [任务](../configurable-storage/tasks.md) |
+
+源码 `8fd3f39db443a081d8e35888f27f0757334dcc94`，验收 APK `/home/ubuntu/files/DavMusic171_storage_verify.apk`；[源 CI 49059179592](https://github.com/ByronChengChen/davmusic/actions/runs/49059179592) success 已由父任务核实。历史报告为 190 项通过，非本轮本机重跑。验收不扩大成全机型/字号视觉审计或全故障注入通过；有道笔记等未完成功能保持原未完成状态。
+
+
 > v1.68 已验收增补：歌词页 AB 复读功能（底部弹窗、按歌曲保存/选择/删除区间、开始/停止、Material Design 3 语义浅深色配色、按钮与区间行至少 8dp 间距）。详细需求见 [AB repeat](../ab-repeat/requirements.md)。已验收 APK 提交 `13f2b6a`，CI run [43554497840](https://github.com/ByronChengChen/davmusic/actions/runs/43554497840)：158 项测试、0 失败；用户确认复读功能真机测试无问题。
 
 > Android WebDAV 音乐播放器
@@ -189,16 +202,16 @@
 
 **R4.1 下载触发**
 - WHEN 用户点击未下载音频条目的下载按钮
-- THE SYSTEM SHALL 开始将该文件从 WebDAV 服务器下载到 App 私有目录
+- THE SYSTEM SHALL 通过共用任务控制器将该文件从所属 WebDAV 服务器下载到当前配置目录
 
 **R4.2 下载进度**
 - WHEN 下载正在进行中
 - THE SYSTEM SHALL 显示「正在下载」加载提示并把条目标记为下载中
-- ⚠️ **实时百分比未实现**：`MainActivity.downloadFile().onProgress()` 只写日志，未把回调数值写入条目进度条；适配器虽有进度条分支，不能视为进度已接通
+- v1.69 起单首/目录任务对话框显示当前曲百分比与汇总计数；不通过每个百分点刷新整个列表，不承诺行内逐字百分比。
 
 **R4.3 已下载视觉标记**
 - WHEN 某音频文件已完成下载
-- THE SYSTEM SHALL 使用 `download_state_downloaded` 显示绿色文字（浅色 `#4CAF50`，深色 `#81C784`），以区别于未下载条目；当前播放曲目的高亮色优先
+- THE SYSTEM SHALL 以现有下载状态图标/删除入口区分已下载条目；适配器 DOWNLOADED/DOWNLOADING 分支使用 download_state_downloaded 资源，当前播放高亮优先（实际颜色由当前浅深色资源决定）
 
 **R4.4 未下载默认样式**
 - WHEN 某音频文件未下载
@@ -206,20 +219,20 @@
 
 **R4.5 下载状态持久化**
 - WHEN 应用重启
-- THE SYSTEM SHALL 从本地记录中恢复已下载文件的状态，使用随主题变化的下载状态色标记（当前播放高亮优先）
+- THE SYSTEM SHALL 从下载映射核验实际位置可读性，恢复下载状态（当前播放高亮优先）；介质不可用不删除映射
 
 **R4.6 删除本地缓存**
 - WHEN 用户对已下载条目执行删除操作
 - THE SYSTEM SHALL 删除本地文件并清除下载记录，条目恢复为未下载样式
 
-**R4.7 下载到私有目录**
+**R4.7 可配置下载目录**
 - WHEN 保存下载文件
-- THE SYSTEM SHALL 存储在 `getExternalFilesDir()` 下，不需要外部存储权限
+- THE SYSTEM SHALL 默认存储在 `getExternalFilesDir(null)/music`；允许持久读写授权的 SAF 专用子目录，切换/恢复默认必须完整迁移，不申请广泛外部存储权限
 
 **R4.8 下载失败处理**
 - WHEN 下载过程中发生网络错误
 - THE SYSTEM SHALL 提示失败并把条目恢复为未下载状态
-- ⚠️ **残缺文件清理未实现**：`WebDAVClient.download()` 直接写目标文件，异常分支只回调错误；`MainActivity` 也未删除残留文件，不能承诺临时文件原子落盘
+- 先写唯一 .part，校验长度后复制校验并发布映射；传输失败清临时文件且不标下载成功。进程死亡/发布提交失败仍可能留孤立目标，边界见独立设计。
 
 ---
 
@@ -320,9 +333,9 @@
 - WHEN 用户在线重新访问某文件夹且服务器端内容有变化
 - THE SYSTEM SHALL 用最新结果覆盖该文件夹的本地快照
 
-**R6.11 快照原子发布（v1.51，待 CI / 真机验收）**
+**R6.11 快照完整发布（v1.51 引入，v1.71 存储扩展）**
 - WHEN 保存新快照或覆盖既有快照
-- THE SYSTEM SHALL 先完成 JSON 序列化，以 UTF-8 写入同目录唯一临时文件，flush、文件描述符 sync 并关闭后，仅通过原子移动替换目标
+- THE SYSTEM SHALL 先完成 JSON 序列化，File 目标以 UTF-8 写入同目录唯一临时文件，flush、文件描述符 sync 并关闭后，仅通过原子移动替换目标；SAF 目标则写独立文档、回读解析后提交指针，不要求 provider rename 原子
 - WHEN 写入或原子替换失败（包括不支持 `ATOMIC_MOVE`）
 - THE SYSTEM SHALL 保留已有完整快照；首次保存失败不得发布半成品；清理本次临时文件（清理失败保留异常信息），不得降级为直接覆盖或非原子复制
 - WHEN 同一快照并发保存和读取
@@ -755,7 +768,7 @@
 - THE SYSTEM SHALL 运行于 Android 8.0（API 26）及以上版本
 
 **N6 存储位置**
-- THE SYSTEM SHALL 将下载文件存放于 App 私有目录，卸载应用时随之清除
+- THE SYSTEM SHALL 默认将下载文件存放于 App 外部私有目录；用户选择的 SAF 专用子目录不承诺卸载自动清除，不支持卸载重装后导入恢复
 
 **N7 请求节流**
 - WHEN 服务器返回 429（限流）

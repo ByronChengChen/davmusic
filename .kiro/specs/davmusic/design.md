@@ -1,5 +1,18 @@
 # Design — davmusic
 
+## v1.71 三项功能验收与规格导航（2026-12-13）
+
+用户已明确确认以下三项完成；旧版本章节作为历史设计保留，涉及本三项的当前状态以此处链接及独立规格为准。本次只对齐文档、保持 1.71，不新增运行代码或重交 APK。
+
+| 已验收功能 | 需求 | 详细设计 | 任务与证据 |
+|---|---|---|---|
+| 当前目录全部歌曲下载（非递归全库） | [需求](../current-directory-download/requirements.md) | [调用链/状态/并发/发布](../current-directory-download/design.md) | [任务](../current-directory-download/tasks.md) |
+| AB 复读 | [需求](../ab-repeat/requirements.md) | [播放器 ownership/保存/边界](../ab-repeat/design.md)、[配色](../ab-repeat/color-design.md) | [任务](../ab-repeat/tasks.md) |
+| 独立快照及下载目录 | [需求](../configurable-storage/requirements.md) | [SAF/事务/恢复矩阵](../configurable-storage/design.md) | [任务](../configurable-storage/tasks.md) |
+
+源码 `8fd3f39db443a081d8e35888f27f0757334dcc94`，验收 APK `/home/ubuntu/files/DavMusic171_storage_verify.apk`；[源 CI 49059179592](https://github.com/ByronChengChen/davmusic/actions/runs/49059179592) success 已由父任务核实。历史报告为 190 项通过，非本轮本机重跑。验收不扩大成全机型/字号视觉审计或全故障注入通过；有道笔记等未完成功能保持原未完成状态。
+
+
 > v1.68 已验收增补：歌词页 AB 复读功能（底部弹窗、按歌曲保存/选择/删除区间、开始/停止、Material Design 3 语义浅深色配色、按钮与区间行至少 8dp 间距）。详细设计见 [AB repeat](../ab-repeat/design.md)。已验收 APK 提交 `13f2b6a`，CI run [43554497840](https://github.com/ByronChengChen/davmusic/actions/runs/43554497840)：158 项测试、0 失败；用户确认复读功能真机测试无问题。
 
 > Android WebDAV 音乐播放器 · 技术设计文档
@@ -216,35 +229,35 @@ public class ServerProfile {
 
 | 项 | 做法 |
 |----|------|
-| 位置 | `context.getExternalFilesDir("music")`（对应 R4.7 / N6） |
-| 命名 | `SHA-256(cacheKey)` 的前 16 位十六进制 + 原扩展名；外部私有目录不可用时回退 `filesDir/music` |
-| 映射 | 远程路径 → 本地路径的映射持久化到 SharedPreferences |
+| 位置 | 默认 `context.getExternalFilesDir(null)/music`，可迁移至 SAF 专用子目录（R4.7 / N6） |
+| 命名 | `SHA-256(cacheKey)` 的前 16 位十六进制 + 原扩展名；SAF/迁移可能追加唯一后缀，外部私有目录不可用时报错、不回退 |
+| 映射 | serverId:相对路径 → File 路径/content URI，同步提交至 davmusic_cache.download_map |
 
 **② 文件夹快照**（对应 R6.1–R6.6、R6.11）
 
 - 用户每次成功列出某文件夹后，把 `List<WebDAVFile>` 序列化为 JSON 写入本地文件
-- `saveSnapshot` 先完成 JSON 序列化，再委托 Android 无关的 `AtomicSnapshotWriter`：同目录 `Files.createTempFile` 唯一临时文件 → UTF-8 → flush → `FileDescriptor.sync()` → 关闭 → `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)`；不支持原子移动时失败关闭，绝不降级复制/直接覆盖。
+- `saveSnapshot` 先完成 JSON 序列化，File 目标再委托 Android 无关的 `AtomicSnapshotWriter`：同目录 `Files.createTempFile` 唯一临时文件 → UTF-8 → flush → `FileDescriptor.sync()` → 关闭 → `Files.move(ATOMIC_MOVE, REPLACE_EXISTING)`；不支持原子移动时失败关闭，绝不降级复制/直接覆盖。
 - 写入/发布异常时删除本次临时文件，清理异常附加到原异常；目标从未先行截断。进程被杀可能遗留临时文件，普通读取/exists 不把临时文件当快照；原子可见性不承诺断电后的目录项持久性（未 fsync 父目录）。
-- 同一快照的并发写入各用独立临时文件，最后成功发布者生效；不锁读。`loadSnapshot` 使用 `Files.readAllBytes` 后按 UTF-8 解码，避免 `length(path)` 与 `open(path)` 之间替换导致按旧长度读取；delete/has/clear 仍用原有文件语义，不引入备份文件格式。
+- LocalCacheManager monitor 串行化快照发布、读取、搜索汇总、删除、清空和迁移；读取经 StorageIO 一次取得完整字节。File 内部原子替换；SAF 写独立不可变文档、回读 JSON 后提交 snapshot_pointers，旧指针对应文档最后清理。迁移/清空递增 epoch 拒绝旧回调。
 - 快照键由**作用域 + 文件夹路径**派生
 - 目录为 `filesDir/snapshots`；序列化字段：`href`、`relativePath`、`serverId`、`serverName`、`displayName`、`contentLength`、`contentType`、`lastModified`、`etag`、`isCollection`、`downloadState`、`localPath`
 - `downloadState` / `localPath` **实际会入快照**；MainActivity 展示前用 `updateFileDownloadStates()` 按 `getCacheKey()` 查询磁盘与映射，覆盖恢复出的本地状态
 
 **③ 离线索引与本地文件树**（对应 R6.7–R6.8）
 
-- 下载成功时 `indexOfflineFile()` 记录远程路径、显示名、大小
+- 遗留 `indexOfflineFile()` 接口可记录路径、显示名、大小；现下载发布链未写此索引，不能以它代表所有已下载曲目
 - `listLocalTree(path)` 把已下载文件**按远程路径归组**重建出目录树，供离线时浏览
-- `removeDownloadedFile()` 仅删除映射及本地文件，**没有调用** `removeOfflineIndex()`；目录重建/计数会跳过不存在的本地文件，但索引条目可能残留
+- 删除经 deleteDownloadedCopy，成功后清映射及同键 offline_index；历史键不一致造成的旧索引仍不能保证完整重建
 - `getOfflineFileCount()` 供"关于"页展示离线文件数
 
-⚠️ **当前代码偏差，未在本次文档审校中修代码**：MainActivity 下载映射按 `file.getCacheKey()` 写入，但 `indexOfflineFile()` 仍按 `file.getHref()` 写入；`showLocalDownloads()` 仍用裸 `requestPath` 读快照，`listLocalTree()` 用索引裸路径查映射，而在线快照按 `cacheKeyOf(server, path)` 保存。行内本地删除也仍以 `href` 查映射。因此多服务器离线回退、计数和本地删除不能据接口存在就视作已完整实现；`clearAllCache()` 亦未清空 offline_index。
+⚠️ **当前代码偏差，未在本次文档审校中修代码**：现下载链路只经 publishDownload 写 getCacheKey 映射，不写遗留 indexOfflineFile；旧版曾按 href 写该索引；`showLocalDownloads()` 仍用裸 `requestPath` 读快照，`listLocalTree()` 用索引裸路径查映射，而在线快照按 `cacheKeyOf(server, path)` 保存。行内本地删除现已按 getCacheKey 查映射；该旧 href 描述不再成立。因此多服务器离线回退、计数和本地删除不能据接口存在就视作已完整实现；`clearAllCache()` 亦未清空 offline_index。
 
 **关键方法**：
 
 | 方法 | 说明 |
 |------|------|
 | `getInstance(Context)` | 单例 |
-| `getLocalFile(String remotePath)` | 返回映射的 File 或 null（不保证文件仍存在，需 `isDownloaded`/exists 核验）；当前下载映射参数应传 cacheKey |
+| `getLocalUri(String cacheKey)` / `getLocalFile(String cacheKey)` | 当前映射 URI；File 接口对 SAF 返回 null，播放/预加载/分享必须取 URI |
 | `isDownloaded(String remotePath)` | 是否已下载 |
 | `getDownloadDestination(String)` | 计算下载目标路径 |
 | `markFileDownloaded(String, File)` | 记录下载完成 |
@@ -407,7 +420,7 @@ signature = hex(HMAC-SHA256(key = 令牌, msg = canonical))
 - `onBackPressed()`：**三层回退** —— 服务器内非根目录 → 上跳一级文件夹；服务器根目录 → 返回服务器列表；服务器列表 → 交给系统退出（R2.4）
 - `currentServer` 为 null 时即处于服务器列表根层级（R2.0）
 - 点击文件夹 → 更新路径 → `loadCurrentPath()`；点击音频 → `MusicPlayer.playFile()`（R2.3 / R5.1）
-- 下载按钮 → OkHttp 回调线程写文件，mainHandler 更新完成/失败状态；当前进度百分比只写日志（R4.1 / R4.2 / N2）
+- 单首/目录下载 → DirectoryDownloadTask → CachedTrackDownloader → worker 校验并 publishDownload；主 Handler 显示任务百分比和结算（R4.1 / R4.2 / N2）
 - **请求期服务器快照**：请求发出时用 `final ServerProfile serverAtRequest = currentServer` 固化，
   回调里用该实例算 cacheKey；否则用户请求途中切服务器会把 A 的结果写进 B 的作用域（R2.10）
 - `loadCurrentPath()`：在线时**5 分钟内存缓存零请求 → 过期缓存先显示再静默刷新 → 未命中时磁盘快照先显示再请求**；网络失败且已有内容时保留缓存，无内容且离线计数大于 0 才尝试 `showLocalDownloads()`（其键偏差见 2.3）
@@ -423,7 +436,7 @@ signature = hex(HMAC-SHA256(key = 令牌, msg = canonical))
 - **左滑删除作用于远端**（`ItemTouchHelper` + 条目背后红底「删除」）：
   行内已经承载下载状态与进度条，再加按钮会放大误触；删除是破坏性操作，用左滑手势而非按钮
   （v1.36，R11.5）
-- **文字色使用资源**：播放中优先 `item_playing_text`；否则 DOWNLOADED / DOWNLOADING 用 `download_state_downloaded`（浅色 `#4CAF50`、夜间 `#81C784`）；普通文件及文件夹用 `text_primary`，不硬编码黑色（v1.50）
+- **文字色使用资源**：播放中优先 `item_playing_text`；否则 DOWNLOADED/DOWNLOADING 使用 `download_state_downloaded` 语义资源，其他歌名/文件夹使用 `text_primary`；当前实际颜色以浅深色资源为准，不硬编码黑色（v1.50）
 - 提供 `updateDownloadState(href, state)` 做局部刷新，避免整表重绘
 - **ViewHolder 复用需重置全部状态**，否则出现列表渲染错乱（v1.21 真因）
 
@@ -520,7 +533,7 @@ signature = hex(HMAC-SHA256(key = 令牌, msg = canonical))
 - `Theme.DavMusic` 继承 `Theme.MaterialComponents.DayNight.DarkActionBar`，`Theme.DavMusic.NoActionBar` 继承它并显式关闭 ActionBar。随系统夜间配置选择 `values/colors.xml` / `values-night/colors.xml`；没有 App 内手动主题切换项。
 - 夜间背景 `#121212`、表面 `#1E1E1E`、播放条 `#1A1A1A`、正文 `#E6FFFFFF`，播放行背景 `#16283D`；主题补 `colorSurface` / `colorOnSurface` / `colorOnBackground` / `colorError`，对话框 windowBackground 使用 surface。
 - 16 个普通矢量图标改用 `@color/icon_normal`，列表 ripple 使用 `@color/ripple`。MainActivity 与歌词搜索弹窗使用 AppCompat AlertDialog，配合已有服务器页面弹窗跟随 DayNight；不把全部平台对话框都视为已替换（MainActivity 仍使用平台 ProgressDialog）。
-- v1.50 修复 FileListAdapter 两处绕过主题的 `android.R.color.black`，文件夹名与普通文件名改用 `R.color.text_primary`；播放态优先色与下载态绿色继续保留。
+- v1.50 修复 FileListAdapter 两处绕过主题的 `android.R.color.black`，文件夹名与普通文件名改用 `R.color.text_primary`；该修复是历史记录；当前适配器仍按下载状态选择 download_state_downloaded 语义资源，实际颜色由当前色板决定，播放高亮保留。
 
 ---
 
@@ -620,7 +633,7 @@ folderCacheKey = serverId + ":" + requestPath  // 空路径先转为 "/"
   → 过滤系统文件 + 按类型分组排序
   → LocalCacheManager.saveSnapshot(cacheKey, files)   ← 落快照（带 serverId）
   → LocalCacheManager.isDownloaded() 标注每个条目的下载状态
-  → FileListAdapter.setFiles(files) → 渲染（已下载显示绿色）
+  → FileListAdapter.setFiles(files) → 渲染（按映射核验下载状态，使用当前主题语义资源）
 ```
 
 ### 4.2 浏览文件夹（离线，对应 R6.2 / R6.5 / R6.8）
@@ -648,15 +661,13 @@ MainActivity.onResume() 检测到此前离线、现在联网
 ### 4.3 下载音乐（对应 R4）
 
 ```
-用户点击下载按钮
-  → 条目状态置 DOWNLOADING，显示进度条
-  → WebDAVClient.download(remotePath, destFile, progressCallback)
-  → 进度回调 → MainActivity 仅打印百分比日志（进度控件未按百分比更新，R4.2 未完整实现）
-  → 完成 → LocalCacheManager.markFileDownloaded(file.getCacheKey(), destFile)
-          → 持久化映射到 SharedPreferences（R4.5）
-          → LocalCacheManager.indexOfflineFile(...)   ← 写离线索引（R6.7）
-          → adapter.updateDownloadState(href, DOWNLOADED) → 文字变绿（R4.3）
-  → 失败 → 状态回退 + Toast；直接写 destFile，未删除半成品（R4.8 未完整实现）
+用户点击单首/当前目录下载
+  → MainActivity.startDownloads → DirectoryDownloadTask（音频快照、去重、串行）
+  → CachedTrackDownloader 按 serverId 下载到唯一 .part
+  → 进度 post 主 Handler → DownloadTaskDialog 百分比与汇总
+  → worker 长度检查 → LocalCacheManager.publishDownload（File/SAF 复制校验与映射提交）
+  → 主 Handler 成功/失败结算 → 继续下一首；当前列表重新查状态，不改变播放队列
+  → 取消只停剩余；失败清临时文件、记录错误、无自动重试
 ```
 
 ### 4.4 播放与后台保活（对应 R5.1、R9）
@@ -667,7 +678,7 @@ MainActivity.onResume() 检测到此前离线、现在联网
   → MusicPlayer.setPlaylist(当前文件夹的音频列表, 点击项索引)
   → MusicPlayer.playFile(file)   ← 由主线程调用，非独立播放线程（见 2.4）
       → LocalCacheManager.isDownloaded(file.getCacheKey())?
-          是 → setDataSource(本地文件路径)         ← 无网络请求
+          是 → setDataSource(Context, getLocalUri(cacheKey))         ← 无网络请求
           否 → setDataSource(uri, headers={Authorization})  ← 流式播放
   → onTrackChanged / onPlayStateChanged → MainActivity 更新迷你播放器
   → MusicPlayer 定时进度回调（1s） → 更新进度条与时长显示

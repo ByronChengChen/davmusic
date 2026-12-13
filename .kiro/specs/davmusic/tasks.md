@@ -1,5 +1,18 @@
 # Tasks — davmusic
 
+## v1.71 三项功能验收与规格导航（2026-12-13）
+
+用户已明确确认以下三项完成；旧版本章节作为历史设计保留，涉及本三项的当前状态以此处链接及独立规格为准。本次只对齐文档、保持 1.71，不新增运行代码或重交 APK。
+
+| 已验收功能 | 需求 | 详细设计 | 任务与证据 |
+|---|---|---|---|
+| 当前目录全部歌曲下载（非递归全库） | [需求](../current-directory-download/requirements.md) | [调用链/状态/并发/发布](../current-directory-download/design.md) | [任务](../current-directory-download/tasks.md) |
+| AB 复读 | [需求](../ab-repeat/requirements.md) | [播放器 ownership/保存/边界](../ab-repeat/design.md)、[配色](../ab-repeat/color-design.md) | [任务](../ab-repeat/tasks.md) |
+| 独立快照及下载目录 | [需求](../configurable-storage/requirements.md) | [SAF/事务/恢复矩阵](../configurable-storage/design.md) | [任务](../configurable-storage/tasks.md) |
+
+源码 `8fd3f39db443a081d8e35888f27f0757334dcc94`，验收 APK `/home/ubuntu/files/DavMusic171_storage_verify.apk`；[源 CI 49059179592](https://github.com/ByronChengChen/davmusic/actions/runs/49059179592) success 已由父任务核实。历史报告为 190 项通过，非本轮本机重跑。验收不扩大成全机型/字号视觉审计或全故障注入通过；有道笔记等未完成功能保持原未完成状态。
+
+
 > v1.68 已验收增补：歌词页 AB 复读功能（底部弹窗、按歌曲保存/选择/删除区间、开始/停止、Material Design 3 语义浅深色配色、按钮与区间行至少 8dp 间距）。详细任务及验收证据见 [AB repeat](../ab-repeat/tasks.md)。已验收 APK 提交 `13f2b6a`，CI run [43554497840](https://github.com/ByronChengChen/davmusic/actions/runs/43554497840)：158 项测试、0 失败；用户确认复读功能真机测试无问题。
 
 > Android WebDAV 音乐播放器 · 实施任务清单
@@ -176,17 +189,17 @@
 
 ---
 
-## 任务 6 — 下载管理系统 `[-]`
+## 任务 6 — 下载管理系统 `[x]`（v1.71 三项验收范围）
 
 **目标**：实现下载、进度显示、状态持久化、视觉标记
 
 **实现**
 - [x] 下载按钮触发下载（OkHttp 异步 + 进度回调）
-- [ ] 实时下载百分比尚未接通：MainActivity 的 onProgress 仅写日志，当前只有下载中状态与加载提示（R4.2）
-- [x] 下载到 `getExternalFilesDir("music")`
-- [x] 已完成条目使用 `download_state_downloaded`：浅色 `#4CAF50`，深色 `#81C784`；正在播放时优先使用播放高亮色
+- [x] 单首与目录任务对话框显示当前曲百分比与汇总；不每个百分点整表刷新（R4.2）
+- [x] 默认 externalFilesDir/music；支持完整迁移到 SAF 专用目录与恢复默认
+- [x] 已完成条目用下载状态图标/删除入口及 download_state_downloaded 语义资源区分；实际颜色由当前色板决定，播放高亮优先
 - [x] 未下载条目保持默认色
-- [x] 下载状态持久化到 SharedPreferences（重启后仍为绿色）
+- [x] 下载状态持久化到 SharedPreferences（重启后重新核验可读位置）
 - [x] 删除本地缓存 + 清除记录
 - [x] 失败时清理临时文件
 
@@ -194,7 +207,7 @@
 
 **测试**：`design.md` §8.2 `LocalCacheManagerTest`（下载标记部分）
 
-**演示**：点击下载 → 进度条推进 → 完成后文字变绿 → 重启应用仍为绿色
+**演示**：点击下载 → 进度条推进 → 完成后显示已下载动作 → 重启仍可读则恢复下载状态
 
 ---
 
@@ -415,8 +428,8 @@
 **目标**：离线时不只靠快照，已下载文件也能独立构成可浏览的目录树
 
 **实现**
-- [x] `indexOfflineFile(remotePath, displayName, size)`：下载成功即写索引
-- [ ] `removeOfflineIndex(...)` 虽存在，但 removeDownloadedFile 未调用，删除本地文件不保证索引同步清理
+- [ ] 遗留 indexOfflineFile 接口仍存在，但当前 publishDownload 链不写它，不能据此声明索引覆盖全部下载
+- [x] deleteDownloadedCopy 成功删除后清除映射及同键 offline_index；历史异键索引完整性仍未补齐
 - [x] `listLocalTree(currentPath)`：按远程路径归组重建目录树
 - [x] `getOfflineFileCount()`：离线文件计数（关于页展示）
 - [ ] 离线链路完整性：下载映射用 getCacheKey()、离线索引用 href，listLocalTree 查映射时键不一致，且未按服务器过滤（R6.7–R6.8）
@@ -848,11 +861,11 @@ requirements 曾把「播放模式」列在范围外。这次是补做，不是�
 
 ---
 
-## 任务状态总览（v1.52 CI 交付预备，基于 `8327c06`）
+## 历史任务状态总览（v1.52 交付时，非 v1.71 当前状态）
 
 | 分类 | 状态 |
 |------|------|
-| 脚手架与核心功能（1–9） | 任务 6 下载百分比/残留清理、任务 8 离线快照链路仍有缺口；任务 5 的封面关联/图片歌词列表展示为范围外 |
+| 脚手架与核心功能（1–9） | 当时任务 6 下载百分比/残留清理未完成（v1.71 已补齐）；任务 8 遗留离线索引链路仍不在本次三项验收内；任务 5 的封面关联/图片歌词列表展示为范围外 |
 | CI 与产物（10） | 完成（可出包，真机可装） |
 | 单元测试（11） | **部分完成**：13 个测试类 / 113 个 `@Test`；本次 SDK-free JUnit 实际执行 71 例 + 存储共享检查，Robolectric 未运行；`MusicPlayerTest`、`NetworkUtilsTest` 待补 |
 | 真机迭代增强（12–31） | v1.50 用户持续实机使用确认正常；任务 13 删除服务器清缓存、任务 15 离线索引链路、任务 16 跨目录定位尚未完整实现，标为部分完成 |

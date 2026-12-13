@@ -1,6 +1,6 @@
 # AB repeat requirements
 
-状态：v1.68（versionCode 168），用户已确认复读功能真机测试无问题。验收的 APK 对应提交 `13f2b6a`。
+状态：v1.68（`13f2b6a`）已获复读功能验收；2026-12-13 用户再次确认三项功能均完成，当前统一基线为 v1.71 / `8fd3f39`。源码 CI 与交付来源见 [详细设计](design.md)。不是全设备视觉审计结论。
 
 ## User stories
 - From LyricsActivity, capture the current position as A, then B; only valid intervals with A < B and both endpoints within the known current-track duration can be saved or started.
