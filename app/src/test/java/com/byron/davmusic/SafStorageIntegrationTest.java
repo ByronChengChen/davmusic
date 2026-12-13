@@ -28,6 +28,9 @@ public class SafStorageIntegrationTest {
         tree=Uri.parse("content://storage.test/tree/root");
         cache=LocalCacheManager.getInstance(context);
     }
+    @After public void resetPlayerSingleton() throws Exception {
+        java.lang.reflect.Field field=MusicPlayer.class.getDeclaredField("instance");field.setAccessible(true);field.set(null,null);
+    }
     String migrate(boolean snapshots,Uri destination) throws Exception {
         assertTrue(cache.beginStorageMigration());
         try{return cache.migrateStorage(snapshots,destination,()->false,s->{});}finally{cache.endStorageMigration();}
