@@ -1001,7 +1001,7 @@ public class MusicPlayer {
         String url = resolvePlayUrl(file);
         if (url == null) {
             rlog.w(TAG, "无法解析播放地址，放弃播放: " + file.getDisplayName());
-            notifyError("无法播放：该曲目所属的服务器已不存在");
+            notifyError("无法播放：请检查本地存储介质/授权、迁移状态或服务器配置");
             return;
         }
         // 【多服务器】认证头必须来自这一首所属的服务器：

@@ -79,6 +79,8 @@ android {
     // 被 shadow 的 android.* 方法（如 android.util.Log）返回默认值而不是抛异常。
     testOptions {
         unitTests {
+            // Robolectric API 34 ParcelFileDescriptor close uses FileDescriptor.fd reflection.
+            all { jvmArgs '--add-opens=java.base/java.io=ALL-UNNAMED' }
             includeAndroidResources = true
             returnDefaultValues = true
         }

@@ -58,6 +58,26 @@ public class SafStorageIntegrationTest {
         provider.denied=true;
         try{migrate(false,tree);fail();}catch(IOException expected){}assertEquals(root,cache.storageDescription(false));assertTrue(source.exists());
     }
+    @Test public void interruptionAfterFirstCopyRollsBackAndKeepsMap() throws Exception {
+        File source=cache.getDownloadDestination("s:a.mp3");Files.write(source.toPath(),new byte[]{1,2,3});cache.markFileDownloaded("s:a.mp3",source);
+        String original=cache.getLocalLocation("s:a.mp3");java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean();
+        assertTrue(cache.beginStorageMigration());
+        try {cache.migrateStorage(false,tree,cancel::get,s->cancel.set(true));fail();}
+        catch(IOException expected){}finally{cache.endStorageMigration();}
+        assertEquals(original,cache.getLocalLocation("s:a.mp3"));assertTrue(source.exists());
+        assertFalse(context.getSharedPreferences("davmusic_cache",0).contains("storage_migration"));
+    }
+    @Test public void cleanupFailureIsReportedAndRetriedAfterRestart() throws Exception {
+        File source=cache.getDownloadDestination("s:a.mp3");Files.write(source.toPath(),new byte[]{1});cache.markFileDownloaded("s:a.mp3",source);
+        migrate(false,tree);String old=cache.getLocalLocation("s:a.mp3");
+        assertTrue(cache.beginStorageMigration());
+        try {String result=cache.migrateStorage(false,null,()->false,s->provider.denied=true);assertTrue(result.contains("清理失败"));}
+        finally{cache.endStorageMigration();}
+        assertTrue(cache.isDownloaded("s:a.mp3"));assertNotNull(cache.migrationWarning());
+        provider.denied=false;
+        java.lang.reflect.Field field=LocalCacheManager.class.getDeclaredField("instance");field.setAccessible(true);field.set(null,null);
+        cache=LocalCacheManager.getInstance(context);assertNull(cache.migrationWarning());assertFalse(new StorageIO(context).exists(old));
+    }
     @Test public void restartRollsBackOnlyUncommittedTargets() throws Exception {recover(false);}
     @Test public void restartCleansOnlyCommittedSources() throws Exception {recover(true);}
     private void recover(boolean committed) throws Exception {

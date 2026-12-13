@@ -2452,6 +2452,7 @@ public class MainActivity extends AppCompatActivity implements
     }
 
     private void clearCache() {
+        if(cacheManager.isStorageMigrating()){toast("存储迁移中",Toast.LENGTH_LONG);return;}
         new AlertDialog.Builder(this)
                 .setTitle("清空缓存")
                 .setMessage("确定要清空所有缓存数据吗？本地目录快照及歌曲搜索结果也将清除。")
