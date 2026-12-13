@@ -2440,7 +2440,8 @@ public class MainActivity extends AppCompatActivity implements
         java.util.concurrent.atomic.AtomicBoolean cancelled=new java.util.concurrent.atomic.AtomicBoolean();
         android.app.ProgressDialog dialog=new android.app.ProgressDialog(this);
         dialog.setTitle("迁移存储");dialog.setMessage("检查目录读写权限…");dialog.setCancelable(false);
-        dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE,"取消",(d,w)->cancelled.set(true));dialog.show();
+        dialog.setButton(android.content.DialogInterface.BUTTON_NEGATIVE,"取消",(d,w)->{});dialog.show();
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener(v->{cancelled.set(true);dialog.setMessage("正在取消并保留原目录，请稍候…");dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setEnabled(false);});
         new Thread(()->{
             String message;
             try {message=cacheManager.migrateStorage(snapshots,tree,cancelled::get,status->runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())dialog.setMessage(status);}));}
