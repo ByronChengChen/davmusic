@@ -136,7 +136,8 @@ class VisualRefreshContracts(unittest.TestCase):
                         continue
                     if p.name == 'lyrics_more.xml':
                         menu_ids = {e.get(A+'id') for e in ET.parse(p).getroot().iter() if e.get(A+'id')}
-                        self.assertEqual({'@+id/action_repeat'}, menu_ids)
+                        # Approved feature addition: keep repeat and append path inspection.
+                        self.assertEqual({'@+id/action_repeat', '@+id/action_view_path'}, menu_ids)
                         continue
                     self.assertEqual(tree_contract(ET.fromstring(original(str(p.relative_to(ROOT))))),
                                      tree_contract(ET.parse(p).getroot()))
@@ -187,7 +188,7 @@ class VisualRefreshContracts(unittest.TestCase):
 
     def test_version_only_gradle_change(self):
         p = 'app/build.gradle'
-        expected = original(p).decode().replace('versionCode 153', 'versionCode 171').replace('versionName "1.53"', 'versionName "1.71"')
+        expected = original(p).decode().replace('versionCode 153', 'versionCode 172').replace('versionName "1.53"', 'versionName "1.72"')
         expected = expected.replace('            includeAndroidResources = true', "            // Robolectric API 34 ParcelFileDescriptor close uses FileDescriptor.fd reflection.\n            all { jvmArgs '--add-opens=java.base/java.io=ALL-UNNAMED' }\n            includeAndroidResources = true")
         self.assertEqual(expected, (ROOT/p).read_text())
 

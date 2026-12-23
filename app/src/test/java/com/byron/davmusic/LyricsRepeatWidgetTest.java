@@ -23,9 +23,11 @@ public class LyricsRepeatWidgetTest {
         androidx.appcompat.widget.PopupMenu menu = new androidx.appcompat.widget.PopupMenu(
                 context, view.findViewById(R.id.moreButton));
         menu.inflate(R.menu.lyrics_more);
-        assertEquals(1, menu.getMenu().size());
+        assertEquals(2, menu.getMenu().size());
         assertEquals(R.id.action_repeat, menu.getMenu().getItem(0).getItemId());
         assertEquals("复读", menu.getMenu().getItem(0).getTitle().toString());
+        assertEquals(R.id.action_view_path, menu.getMenu().getItem(1).getItemId());
+        assertEquals("查看路径", menu.getMenu().getItem(1).getTitle().toString());
     }
 
     @Test public void repeatGlassBackgroundIsTranslucentAndLayered() {

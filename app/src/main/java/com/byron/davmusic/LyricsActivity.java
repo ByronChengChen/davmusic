@@ -191,9 +191,41 @@ public class LyricsActivity extends AppCompatActivity {
                 showRepeatDialog();
                 return true;
             }
+            if (item.getItemId() == R.id.action_view_path) {
+                showTrackPathDialog();
+                return true;
+            }
             return false;
         });
         menu.show();
+    }
+
+    private void showTrackPathDialog() {
+        // Read at click time: the track may have changed while the menu was open.
+        WebDAVFile track = player.getCurrentTrack();
+        if (track == null) {
+            toast("当前没有歌曲");
+            return;
+        }
+        String path = track.getRelativePath();
+        if (path == null || path.isEmpty()) {
+            toast("当前歌曲路径不可用");
+            return;
+        }
+        // relativePath is already decoded; never expose href (possibly a signed URL).
+        String message = (path.startsWith("/") ? path : "/" + path);
+        String serverName = track.getServerName();
+        if (serverName != null && !serverName.isEmpty()) {
+            message = "服务器：" + serverName + "\n\n" + message;
+        }
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(
+                new android.view.ContextThemeWrapper(this, R.style.Theme_DavMusic))
+                .setTitle("歌曲路径")
+                .setMessage(message)
+                .setPositiveButton("关闭", null)
+                .show();
+        TextView messageView = dialog.findViewById(android.R.id.message);
+        if (messageView != null) messageView.setTextIsSelectable(true);
     }
 
     private void showRepeatDialog() {

@@ -3,4 +3,7 @@
     <item
         android:id="@+id/action_repeat"
         android:title="复读" />
+    <item
+        android:id="@+id/action_view_path"
+        android:title="查看路径" />
 </menu>
